@@ -85,38 +85,16 @@ handshakes indicates one-way overlay loss. Check the ports above and run
 
 ## Recovering an installed macOS worker
 
-Use the recovery helper for managed Macs through 0.5.6. Earlier workers can
-fail on signed Directory Services IDs, unreadable Cargo registry links or
-build cleanup before installing the new release. The ordinary updater
-starts the worker from the installed agent. For this one upgrade, stage the
-published CLI as a separate root-owned executable and select it explicitly.
-Run from a trusted account with the Apple developer tools and Rust installed.
-Leave the installed agent and its files intact. Keep a local console open.
-The [recovery helper](../tools/migrations/recover-macos-0.5.7.sh) performs
-the steps below and prints the matching job diagnostics if the upgrade fails.
-It accepts an optional SSH host alias for a final connectivity check.
+For managed Macs through 0.5.6, use the one-time recovery helper published with
+[Aegis 0.5.7](https://github.com/khoek/aegis/releases/tag/v0.5.7).
+The installed worker can fail during account creation, Cargo unpacking or build
+cleanup before it can install its own update.
 
-```sh
-cargo install --locked --force --registry crates-io --root "$HOME/.cargo" --version '=0.5.7' aegis-tool
-sudo /usr/bin/install -o root -g wheel -m 0755 "$HOME/.cargo/bin/aegis" /private/var/root/aegis-recovery
-sudo /private/var/root/aegis-recovery advanced redeploy --recover-worker --version 0.5.7 --wait
-```
-
-The trusted worker schedules the usual launchd transaction. Capulus builds
-the exact same version from crates.io under the isolated account and checks
-the manifest, restart, and both health protocols. No changes to the build
-account, ACLs or 0711 directory modes are needed. If interrupted, leave the
-staged worker in place until the job has finished. Inspect the reported job
-with `aegis advanced redeploy-status JOB --json` and its private log with
-`sudo tail -100 /private/var/lib/capulus/jobs/aegis/JOB.log`.
-
-After success, verify both versions and remove only the temporary worker.
-
-```sh
-"$HOME/.cargo/bin/aegis" --version
-/Library/PrivilegedHelperTools/aegis --version
-sudo /bin/rm /private/var/root/aegis-recovery
-```
+Run the helper from a trusted login with Rust, Apple developer tools and sudo.
+It stages a separate root-owned worker for the managed transaction. Keep the
+installed agent and build-directory permissions intact. The helper reports
+the matching job diagnostics on failure and accepts an optional SSH host alias
+for a final connectivity check.
 
 Subsequent updates use `aegis advanced redeploy --wait`. After reboot, check
 system DNS resolution, mesh SSH and the absence of persistent tentative IPv6
