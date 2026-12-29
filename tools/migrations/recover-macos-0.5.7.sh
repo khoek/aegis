@@ -2,7 +2,7 @@
 # One-time recovery for Macs whose installed Capulus worker cannot build its own update.
 set -euo pipefail
 
-version=0.5.6
+version=0.5.7
 system=/Library/PrivilegedHelperTools/aegis
 cli="$HOME/.cargo/bin/aegis"
 jobs=/private/var/lib/capulus/jobs/aegis
@@ -16,6 +16,7 @@ diagnose() {
         for file in "$jobs/$job.log" "$jobs/$job.diagnostic"; do
             if sudo test -f "$file"; then
                 sudo tail -n 100 "$file" >&2
+                printf '\n' >&2
             fi
         done
     fi
@@ -31,7 +32,7 @@ main() {
     before="$("$system" --version)"
     echo "Installed agent binary: $before"
     case "$before" in
-        "aegis $version"|"aegis 0.4."*|"aegis 0.5."[0-5]) ;;
+        "aegis $version"|"aegis 0.4."*|"aegis 0.5."[0-6]) ;;
         *) echo "Unexpected installed release. Refusing to replace $before." >&2; return 1 ;;
     esac
     xcode-select -p >/dev/null

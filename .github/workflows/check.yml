@@ -67,6 +67,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - run: rustup update stable --no-self-update
+      - name: Verify the Cargo unpack failure and recovery under the launchd umask
+        run: bash aegis-tool/tests/registry-macos.sh
       - run: cargo check -p aegis-tool --locked
       - run: cargo clippy -p aegis-tool --all-targets --locked -- -D warnings
       - run: cargo test -p aegis-tool --locked

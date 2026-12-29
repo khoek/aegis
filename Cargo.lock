@@ -26,7 +26,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-admin-tool"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "aegis-dto",
  "aegis-tool",
@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-api"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "aegis-dto",
  "anyhow",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "aegis-tool"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "aegis-dto",
  "anyhow",
@@ -678,9 +678,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "capulus"
-version = "0.6.16"
+version = "0.6.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d74124b0df371ae9da7486e19f286768e55bf945441804586867f758422d938e"
+checksum = "9c2a3adfbe9f22e92efae79412e0e607e0c03bc72e3eb8a5a392bbb0428d60c1"
 dependencies = [
  "anyhow",
  "ciborium",

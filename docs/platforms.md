@@ -85,17 +85,21 @@ handshakes indicates one-way overlay loss. Check the ports above and run
 
 ## Recovering an installed macOS worker
 
-An old managed worker can fail on signed Directory Services IDs, Cargo unpacking
-or build cleanup before it ever installs a new release. The ordinary updater
+Use the recovery helper for managed Macs through 0.5.6. Earlier workers can
+fail on signed Directory Services IDs, unreadable Cargo registry links or
+build cleanup before installing the new release. The ordinary updater
 starts the worker from the installed agent. For this one upgrade, stage the
 published CLI as a separate root-owned executable and select it explicitly.
 Run from a trusted account with the Apple developer tools and Rust installed.
 Leave the installed agent and its files intact. Keep a local console open.
+The [recovery helper](../tools/migrations/recover-macos-0.5.7.sh) performs
+the steps below and prints the matching job diagnostics if the upgrade fails.
+It accepts an optional SSH host alias for a final connectivity check.
 
 ```sh
-cargo install --locked --force --registry crates-io --root "$HOME/.cargo" --version '=0.5.6' aegis-tool
+cargo install --locked --force --registry crates-io --root "$HOME/.cargo" --version '=0.5.7' aegis-tool
 sudo /usr/bin/install -o root -g wheel -m 0755 "$HOME/.cargo/bin/aegis" /private/var/root/aegis-recovery
-sudo /private/var/root/aegis-recovery advanced redeploy --recover-worker --version 0.5.6 --wait
+sudo /private/var/root/aegis-recovery advanced redeploy --recover-worker --version 0.5.7 --wait
 ```
 
 The trusted worker schedules the usual launchd transaction. Capulus builds
