@@ -41,8 +41,15 @@ impl RedeployJob {
         )
     }
 
-    pub(super) fn probe_local(&self) -> RedeployJobState {
-        match crate::managed::status(self.job) {
+    pub(super) fn probe_local(
+        &self,
+        recovery: Option<&capulus::managed::RedeployCoordinator>,
+    ) -> RedeployJobState {
+        let result = match recovery {
+            Some(coordinator) => coordinator.status(self.job),
+            None => crate::managed::status(self.job).map_err(Into::into),
+        };
+        match result {
             Ok(status) => self.state(status),
             Err(error) => {
                 RedeployJobState::Unknown(format!("managed redeploy status probe failed: {error}"))

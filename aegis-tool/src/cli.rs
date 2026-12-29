@@ -807,6 +807,14 @@ pub struct AgentTokenRotateArgs {}
 pub struct RedeployArgs {
     #[arg(
         long,
+        requires_all = ["version", "wait"],
+        conflicts_with = "json",
+        help = "Recover a broken updater using this separately staged root-owned CLI as the managed worker"
+    )]
+    pub recover_worker: bool,
+
+    #[arg(
+        long,
         value_name = "VERSION",
         help = "Exact aegis-tool version to install; omit to use the latest non-yanked release in the public crates.io index"
     )]

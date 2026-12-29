@@ -1022,10 +1022,24 @@ pub fn sshd_install_dropin_contents(
         "AuthorizedPrincipalsFile {authorized_principals_path}\n"
     ));
     if let (Some(host_key_path), Some(host_cert_path)) = (host_key_path, host_cert_path) {
-        content.push_str(&format!("HostKey {host_key_path}\n"));
+        // Any HostKey directive suppresses sshd's entire built-in default key set.
+        if host_key_path != "/etc/ssh/ssh_host_ed25519_key" {
+            content.push_str(&format!("HostKey {host_key_path}\n"));
+        }
         content.push_str(&format!("HostCertificate {host_cert_path}\n"));
     }
     content
+}
+
+#[test]
+fn custom_ssh_key_is_explicitly_paired_with_its_certificate() {
+    let dropin = sshd_install_dropin_contents(
+        "ca",
+        "principals",
+        Some("/custom/key"),
+        Some("/custom/cert"),
+    );
+    assert!(dropin.ends_with("HostKey /custom/key\nHostCertificate /custom/cert\n"));
 }
 
 pub mod protocol {

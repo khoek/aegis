@@ -3,7 +3,7 @@ resolver = "3"
 members = ["aegis-dto", "aegis-api", "aegis-tool", "aegis-admin-tool"]
 
 [workspace.package]
-version = "0.4.5"
+version = "0.4.6"
 authors = ["Keeley Hoek <keeley@hoek.io>"]
 edition = "2024"
 license = "AGPL-3.0-only"
@@ -24,7 +24,6 @@ phylax-gcp = "0.2"
 anyhow = "1"
 base64 = "0.23"
 clap = { version = "4", features = ["derive"] }
-indicatif = "0.18"
 oauth2 = { version = "5", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

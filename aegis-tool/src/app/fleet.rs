@@ -900,7 +900,7 @@ impl Target {
 
     fn probe_job(&self, job: &RedeployJob) -> RedeployJobState {
         match self {
-            Self::Local => job.probe_local(),
+            Self::Local => job.probe_local(None),
             Self::Remote(remote) => {
                 let command = job.probe_command();
                 let mut remote_command = remote.prepared.timed_ssh_command(

@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use aegis_dto::DEFAULT_AEGIS_NETWORK;
 use anyhow::{Context, Result, anyhow, bail};
-use capulus::managed::{UserProgramUpdateOptions, VersionTarget};
+use capulus::managed::{RedeployCoordinator, UserProgramUpdateOptions, VersionTarget};
 
 use crate::api::AuthenticatedApiClient;
 use crate::cli::{
@@ -22,7 +22,7 @@ use super::{
     system,
 };
 
-const LOCAL_REDEPLOY_WAIT_TIMEOUT: Duration = Duration::from_secs(40 * 60);
+const LOCAL_REDEPLOY_WAIT_TIMEOUT: Duration = Duration::from_secs(75 * 60);
 const LOCAL_REDEPLOY_PROBE_INTERVAL: Duration = Duration::from_secs(5);
 const LOCAL_AGENT_RESTART_TIMEOUT: Duration = Duration::from_secs(90);
 const USER_VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -128,6 +128,21 @@ impl<'a> RedeployCommand<'a> {
         })?;
         schedule.set_phase("validating requested version");
         let target = RedeployTarget::requested(self.args.version.as_deref())?;
+        if self.args.recover_worker {
+            let version = recovery_version(&target, system::LocalRoot::is_running())?;
+            schedule.set_phase("scheduling the managed recovery worker");
+            let coordinator = RedeployCoordinator::new(crate::managed::product()?.into())?;
+            let runtime = tokio::runtime::Runtime::new()?;
+            let outcome = runtime.block_on(coordinator.schedule_recovery())?;
+            let job = RedeployJob::new(platform, outcome.unit, outcome.job.to_string())?;
+            schedule.finish(format!(
+                "Tracking managed recovery via {} (v{version}).",
+                job.unit()
+            ));
+            wait_for_local_redeploy(&job, &version.to_string(), Some(&coordinator))?;
+            ui::success(&format!("Managed aegis v{version} is running."));
+            return Ok(0);
+        }
         if matches!(&target, RedeployTarget::Latest) {
             schedule.set_phase("resolving the latest published aegis-tool version");
         }
@@ -177,7 +192,7 @@ impl<'a> RedeployCommand<'a> {
             return Ok(0);
         }
         if self.args.wait {
-            wait_for_local_redeploy(&job, &target_version_text)?;
+            wait_for_local_redeploy(&job, &target_version_text, None)?;
             ui::success(&format!("Managed aegis v{target_version} is running."));
         }
         Ok(0)
@@ -335,7 +350,27 @@ pub(super) fn redeploy_status(args: &RedeployStatusArgs) -> Result<i32> {
     Ok(0)
 }
 
-fn wait_for_local_redeploy(job: &RedeployJob, target_version: &str) -> Result<()> {
+fn recovery_version(target: &RedeployTarget, root: bool) -> Result<&RedeployVersion> {
+    anyhow::ensure!(
+        root,
+        "worker recovery requires root and a trusted, separately staged CLI"
+    );
+    let RedeployTarget::Exact(version) = target else {
+        bail!("worker recovery requires an explicit release version");
+    };
+    anyhow::ensure!(
+        version.to_string() == env!("CARGO_PKG_VERSION"),
+        "worker recovery must target this CLI's exact release ({})",
+        env!("CARGO_PKG_VERSION")
+    );
+    Ok(version)
+}
+
+fn wait_for_local_redeploy(
+    job: &RedeployJob,
+    target_version: &str,
+    recovery: Option<&RedeployCoordinator>,
+) -> Result<()> {
     let task = ui::task(TaskOptions {
         label: format!("Waiting for managed aegis v{target_version} reinstall"),
         deadline: Some(LOCAL_REDEPLOY_WAIT_TIMEOUT),
@@ -345,7 +380,7 @@ fn wait_for_local_redeploy(job: &RedeployJob, target_version: &str) -> Result<()
     let deadline = Instant::now() + LOCAL_REDEPLOY_WAIT_TIMEOUT;
     let mut last_detail = None;
     loop {
-        let state = job.probe_local();
+        let state = job.probe_local(recovery);
         let detail = state.detail().to_string();
         if last_detail.as_deref() != Some(detail.as_str()) {
             task.set_phase(detail.clone());
@@ -517,6 +552,16 @@ impl<'a> AgentTokenRotateCommand<'a> {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn recovery_requires_root_and_the_running_release() {
+        let current = RedeployTarget::requested(Some(env!("CARGO_PKG_VERSION"))).unwrap();
+        let other = RedeployTarget::requested(Some("0.0.1")).unwrap();
+        assert!(recovery_version(&current, true).is_ok());
+        assert!(recovery_version(&current, false).is_err());
+        assert!(recovery_version(&other, true).is_err());
+        assert!(recovery_version(&RedeployTarget::Latest, true).is_err());
+    }
 
     #[test]
     fn managed_system_users_do_not_need_a_cargo_installation() {
