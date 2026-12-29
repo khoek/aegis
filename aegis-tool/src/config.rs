@@ -495,8 +495,40 @@ pub fn resolve_api_base(
         .base_url())
 }
 
+pub(crate) fn user_home() -> Result<PathBuf> {
+    if rustix::process::geteuid().is_root()
+        && let Some(name) = std::env::var_os("SUDO_USER")
+    {
+        let name = name.to_str().context("SUDO_USER is not UTF-8")?;
+        let uid = std::env::var_os("SUDO_UID")
+            .map(|uid| {
+                uid.to_str()
+                    .context("SUDO_UID is not UTF-8")?
+                    .parse::<u32>()
+                    .context("invalid SUDO_UID")
+            })
+            .transpose()?;
+        return invoking_home(name, uid);
+    }
+    paths::home_dir()
+}
+
+fn invoking_home(name: &str, uid: Option<u32>) -> Result<PathBuf> {
+    let account = capulus::managed::UnixAccount::by_name(name)?
+        .with_context(|| format!("no local account for sudo user {name:?}"))?;
+    anyhow::ensure!(
+        uid.is_none_or(|id| id == account.uid),
+        "SUDO_UID does not match {name:?}"
+    );
+    anyhow::ensure!(
+        account.home.is_absolute(),
+        "invalid home directory for {name:?}"
+    );
+    Ok(account.home)
+}
+
 pub fn app_dir() -> Result<PathBuf> {
-    Ok(paths::home_dir()?.join(".aegis"))
+    Ok(user_home()?.join(".aegis"))
 }
 
 pub fn locks_dir() -> Result<PathBuf> {
@@ -608,11 +640,13 @@ pub fn persist_inventory(path: &Path, inventory: &CachedInventory) -> Result<()>
 
 pub fn load_user_auth_state() -> Result<Option<UserAuthState>> {
     let path = user_auth_state_path()?;
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw =
-        fs::read_to_string(&path).with_context(|| format!("failed to read {}", path.display()))?;
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(error).with_context(|| format!("failed to read {}", path.display()));
+        }
+    };
     toml::from_str(&raw)
         .with_context(|| format!("failed to parse {}", path.display()))
         .map(Some)
@@ -653,6 +687,22 @@ pub fn ensure_client_dirs() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sudo_account_home_comes_from_the_password_database() {
+        let account =
+            capulus::managed::UnixAccount::by_uid(rustix::process::getuid().as_raw()).unwrap();
+        assert_eq!(
+            super::invoking_home(&account.name, Some(account.uid)).unwrap(),
+            account.home
+        );
+        assert_eq!(
+            super::invoking_home(&account.name, None).unwrap(),
+            account.home
+        );
+        assert!(super::invoking_home(&account.name, Some(account.uid ^ 1)).is_err());
+        assert!(super::invoking_home("aegis-missing-test-user", None).is_err());
+    }
+
     #[test]
     fn disabled_inbound_ssh_survives_persistence() {
         let raw = super::AgentHostConfigOptions {

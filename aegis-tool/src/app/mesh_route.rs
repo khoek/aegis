@@ -50,6 +50,12 @@ impl<'a> TargetRouteWait<'a> {
             Err(error) => Some(format!("{error:#}")),
         };
 
+        if let Some(warning) = refresh_detail
+            .as_deref()
+            .filter(|message| message.contains("firewall"))
+        {
+            ui::warn(warning);
+        }
         loop {
             if self.has_route()? {
                 if let Some(task) = task {
@@ -74,7 +80,7 @@ impl<'a> TargetRouteWait<'a> {
                     .as_deref()
                     .unwrap_or("local agent reconcile completed without an error");
                 bail!(
-                    "no exact Aegis mesh route to `{}` ({addresses}) appeared within {}s after a local agent reconcile; reconcile result: {refresh_detail}",
+                    "no exact Aegis mesh route to `{}` ({addresses}) appeared within {}s after a local agent reconcile; reconcile result: {refresh_detail}. Check host firewalls at both ends for VXLAN UDP/4789 on WireGuard and Babel UDP/6696 on the agx interfaces.",
                     self.host_alias,
                     TARGET_ROUTE_WAIT_TIMEOUT.as_secs()
                 );

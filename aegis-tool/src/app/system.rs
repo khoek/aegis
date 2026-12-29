@@ -31,8 +31,8 @@ if [ "$(uname -s)" = Darwin ]; then
         exit 1
     }}
 else
-    . /etc/os-release
-    case "$ID" in
+    {linux_family}
+    case "$aegis_distro" in
         ubuntu)
             {bird_setup}
             retry {prefix}env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential ca-certificates curl iputils-ping iptables libssl-dev nftables openssh-server pkg-config python3 systemd-resolved rsync wireguard bird3
@@ -40,10 +40,10 @@ else
         arch)
             {prefix}pacman -Syu --needed --noconfirm base-devel ca-certificates curl iproute2 iputils iptables nftables openssh openssl pkgconf python rsync wireguard-tools bird
             ;;
-        *) echo "Unsupported Linux distribution: $ID" >&2; exit 1 ;;
     esac
 fi
 "#,
+        linux_family = crate::platform::LINUX_FAMILY_SCRIPT,
         bird_setup = bird.setup_script()
     )
 }
@@ -92,7 +92,7 @@ impl LocalRoot {
             command.arg("-A");
         }
         command.arg(
-            "--preserve-env=HOME,USER,SUDO_USER,SUDO_ASKPASS,DISPLAY,DBUS_SESSION_BUS_ADDRESS,WAYLAND_DISPLAY,XDG_RUNTIME_DIR,AEGIS_AGENT_REFRESH_TOKEN_B64",
+            "--preserve-env=SUDO_ASKPASS,DISPLAY,DBUS_SESSION_BUS_ADDRESS,WAYLAND_DISPLAY,XDG_RUNTIME_DIR,AEGIS_AGENT_REFRESH_TOKEN_B64",
         );
         command
     }
@@ -419,12 +419,11 @@ impl Bird3Repository {
              retry {prefix}apt-get -o Acquire::Retries=5 -o Acquire::Languages=none update\n\
              retry {prefix}env DEBIAN_FRONTEND=noninteractive apt-get install -y \\\n\
                --no-install-recommends ca-certificates curl gnupg\n\
-             . /etc/os-release\n\
              repo_index=\"$(retry curl {curl_retry_args} https://pkg.labs.nic.cz/bird3/dists/)\"\n\
              has_suite() {{ printf '%s\n' \"$repo_index\" | grep -q \">${{1}}/<\"; }}\n\
-             bird_suite=\"${{VERSION_CODENAME}}\"\n\
+             bird_suite=\"${{UBUNTU_CODENAME:-${{VERSION_CODENAME:-}}}}\"\n\
              if ! has_suite \"$bird_suite\"; then\n\
-               case \"${{ID:-}}\" in\n\
+               case \"$aegis_distro\" in\n\
                  ubuntu)\n\
                    for candidate in questing plucky noble jammy focal bionic; do\n\
                      if has_suite \"$candidate\"; then\n\

@@ -11,7 +11,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use ssh_key::{
     Algorithm, Certificate, HashAlg, LineEnding, PrivateKey, PublicKey, rand_core::OsRng,
 };
-use tempfile::NamedTempFile;
+use tempfile::{NamedTempFile, TempDir};
 
 use crate::api::AuthenticatedApiClient;
 use crate::command::{CommandOutput, require_success, run_capture};
@@ -26,7 +26,7 @@ pub(super) struct PreparedConnect {
     login_principal: String,
     private_key_path: PathBuf,
     certificate_path: PathBuf,
-    _private_key_owner: Option<NamedTempFile>,
+    _private_key_owner: Option<TempDir>,
     _certificate_owner: Option<NamedTempFile>,
     known_hosts: NamedTempFile,
     strict_server_cert: bool,
@@ -38,7 +38,7 @@ pub(super) struct PreparedConnectParts {
     pub(super) login_principal: String,
     pub(super) private_key_path: PathBuf,
     pub(super) certificate_path: PathBuf,
-    pub(super) private_key_owner: Option<NamedTempFile>,
+    pub(super) private_key_owner: Option<TempDir>,
     pub(super) certificate_owner: Option<NamedTempFile>,
     pub(super) known_hosts: NamedTempFile,
     pub(super) strict_server_cert: bool,
@@ -406,6 +406,7 @@ impl<'a> ClientIdentityCache<'a> {
         let certificate = self.request_certificate(api, &public_key, status)?;
         PreparedClientIdentitySnapshot::new(
             &private_key_path,
+            &public_key,
             certificate.owner,
             certificate.login_principals,
         )
@@ -477,7 +478,7 @@ struct PreparedClientCertificate {
 
 struct PreparedClientIdentitySnapshot {
     private_key_path: PathBuf,
-    private_key_owner: NamedTempFile,
+    private_key_owner: TempDir,
     certificate_path: PathBuf,
     certificate_owner: NamedTempFile,
     login_principals: Vec<String>,
@@ -486,13 +487,29 @@ struct PreparedClientIdentitySnapshot {
 impl PreparedClientIdentitySnapshot {
     fn new(
         private_key_path: &Path,
+        public_key: &str,
         certificate_owner: NamedTempFile,
         login_principals: Vec<String>,
     ) -> Result<Self> {
-        let (private_key_path, private_key_owner) = snapshot_locked_file(private_key_path, 0o600)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let private_key_owner = tempfile::Builder::new()
+            .permissions(Permissions::from_mode(0o700))
+            .tempdir()
+            .context("create private SSH identity directory")?;
+        let key = private_key_owner.path().join("identity");
+        let mut snapshot = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&key)?;
+        let mut source = fs::File::open(private_key_path)
+            .with_context(|| format!("failed to read {}", private_key_path.display()))?;
+        std::io::copy(&mut source, &mut snapshot)?;
+        // Older OpenSSH clients pair CertificateFile with IdentityFile via this sibling.
+        fs::write(key.with_extension("pub"), line_with_newline(public_key))?;
         let certificate_path = certificate_owner.path().to_path_buf();
         Ok(Self {
-            private_key_path,
+            private_key_path: key,
             private_key_owner,
             certificate_path,
             certificate_owner,
@@ -501,23 +518,33 @@ impl PreparedClientIdentitySnapshot {
     }
 }
 
-fn snapshot_locked_file(path: &Path, mode: u32) -> Result<(PathBuf, NamedTempFile)> {
-    let mut snapshot = NamedTempFile::new().with_context(|| {
-        format!(
-            "failed to create a temporary snapshot for {}",
-            path.display()
-        )
-    })?;
-    snapshot.write_all(
-        &fs::read(path).with_context(|| format!("failed to read {}", path.display()))?,
-    )?;
-    snapshot
-        .flush()
-        .with_context(|| format!("failed to flush snapshot for {}", path.display()))?;
-    #[cfg(unix)]
-    fs::set_permissions(snapshot.path(), Permissions::from_mode(mode))
-        .with_context(|| format!("failed to chmod {}", snapshot.path().display()))?;
-    Ok((snapshot.path().to_path_buf(), snapshot))
+#[test]
+fn openssh_identity_has_an_independent_matching_public_key_until_drop() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("source");
+    let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+    key.write_openssh_file(&source, LineEnding::LF).unwrap();
+    let public = key.public_key().to_openssh().unwrap();
+    let snapshot = PreparedClientIdentitySnapshot::new(
+        &source,
+        &public,
+        NamedTempFile::new().unwrap(),
+        vec!["login".into()],
+    )
+    .unwrap();
+    fs::remove_file(source).unwrap();
+    let path = snapshot.private_key_path.clone();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        load_existing_keypair(&path, &path.with_extension("pub")).unwrap(),
+        Some(public)
+    );
+    drop(snapshot);
+    assert!(!path.exists());
+    assert!(!path.with_extension("pub").exists());
 }
 
 pub(super) fn load_existing_keypair(

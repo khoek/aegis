@@ -18,6 +18,11 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo clippy -p aegis-tool --all-targets --locked -- -D warnings
       - run: cargo test -p aegis-tool --locked
+      - name: Isolated UFW and nftables mesh rules
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nftables iptables
+          sudo bash aegis-tool/tests/mesh-firewall.sh
       - name: Check client dependency boundary
         run: |
           python3 - <<'PY'
@@ -65,3 +70,5 @@ jobs:
       - run: cargo check -p aegis-tool --locked
       - run: cargo clippy -p aegis-tool --all-targets --locked -- -D warnings
       - run: cargo test -p aegis-tool --locked
+      - name: Confirm recovery launches a separately staged worker and preserves the failed installation
+        run: bash aegis-tool/tests/recovery-macos.sh target/debug/aegis

@@ -26,18 +26,27 @@ pub(crate) fn identify(
 ) -> Result<HostPlatform> {
     let operating_system = match kernel {
         "macos" | "Darwin" => OperatingSystem::MacOs,
-        "linux" | "Linux" => match os_release.and_then(|contents| {
-            contents.lines().find_map(|line| {
-                line.strip_prefix("ID=")
-                    .map(|id| id.trim_matches(['\"', '\'']))
-            })
-        }) {
-            Some("ubuntu") => OperatingSystem::Ubuntu,
-            Some("arch") => OperatingSystem::ArchLinux,
-            _ => bail!(
-                "Aegis supports Ubuntu, Arch Linux, and macOS; this Linux distribution is unsupported"
-            ),
-        },
+        "linux" | "Linux" => {
+            let release = os_release.context("missing Linux operating system identity")?;
+            let field = |prefix| {
+                release
+                    .lines()
+                    .rev()
+                    .find_map(|line| line.trim().strip_prefix(prefix))
+                    .unwrap_or_default()
+                    .trim_matches(['"', '\''])
+            };
+            let id = field("ID=");
+            let like = field("ID_LIKE=");
+            std::iter::once(id)
+                .chain(like.split_ascii_whitespace())
+                .find_map(|candidate| match candidate {
+                    "ubuntu" => Some(OperatingSystem::Ubuntu),
+                    "arch" => Some(OperatingSystem::ArchLinux),
+                    _ => None,
+                })
+                .with_context(|| format!("unsupported Linux distribution {id} (ID_LIKE={like})"))?
+        }
         _ => bail!("unsupported operating system `{kernel}`"),
     };
     let architecture = match architecture {
@@ -52,14 +61,20 @@ pub(crate) fn identify(
     .validate()
 }
 
-pub(crate) const IDENTIFICATION_SCRIPT: &str = r#"
+pub const LINUX_FAMILY_SCRIPT: &str = include_str!("../assets/linux-family.sh");
+
+pub(crate) const IDENTIFICATION_SCRIPT: &str = concat!(
+    r#"
 printf 'PLATFORM_KERNEL=%s\n' "$(uname -s)"
 printf 'PLATFORM_ARCH=%s\n' "$(uname -m)"
 if [ "$(uname -s)" = Linux ]; then
-    . /etc/os-release
-    printf 'PLATFORM_DISTRO=%s\n' "$ID"
+"#,
+    include_str!("../assets/linux-family.sh"),
+    r#"
+    printf 'PLATFORM_DISTRO=%s\n' "$aegis_distro"
 fi
-"#;
+"#
+);
 
 pub(crate) fn parse_identification(output: &str) -> Result<HostPlatform> {
     let fields = output
@@ -131,7 +146,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn identifies_native_targets_without_guessing_derivatives() {
+    fn identifies_native_targets() {
         assert_eq!(
             identify("Linux", "x86_64", Some("ID=arch\n"))
                 .unwrap()
@@ -142,7 +157,47 @@ mod tests {
             identify("Darwin", "arm64", None).unwrap().architecture,
             Architecture::Aarch64
         );
-        assert!(identify("Linux", "x86_64", Some("ID=manjaro\nID_LIKE=arch\n")).is_err());
+        assert!(identify("Linux", "x86_64", Some("ID=debian\n")).is_err());
         assert!(identify("Darwin", "i386", None).is_err());
+    }
+
+    #[test]
+    fn local_and_shell_detection_agree_on_distribution_families() {
+        use OperatingSystem::{ArchLinux, Ubuntu};
+        for (release, expected) in [
+            ("ID=omarchy\nID_LIKE=arch", Some(ArchLinux)),
+            ("ID='mint'\nID_LIKE=\"debian ubuntu\"", Some(Ubuntu)),
+            ("ID=ubuntu\nID_LIKE=arch", Some(Ubuntu)),
+            ("ID=manjaro\nID_LIKE='arch ubuntu'", Some(ArchLinux)),
+            ("ID=unknown\nID_LIKE='archlinux debian'", None),
+            ("ID=unknown", None),
+        ] {
+            assert_eq!(
+                identify("Linux", "x86_64", Some(release))
+                    .ok()
+                    .map(|p| p.operating_system),
+                expected
+            );
+            let script = LINUX_FAMILY_SCRIPT.replace(". /etc/os-release", release);
+            let output = std::process::Command::new("/bin/bash")
+                .args([
+                    "-ceu",
+                    &format!("{script}\necho PLATFORM_DISTRO=$aegis_distro"),
+                ])
+                .env("ID_LIKE", "arch")
+                .output()
+                .unwrap();
+            assert_eq!(output.status.success(), expected.is_some(), "{release}");
+            if output.status.success() {
+                let result = format!(
+                    "PLATFORM_KERNEL=Linux\nPLATFORM_ARCH=x86_64\n{}",
+                    String::from_utf8(output.stdout).unwrap()
+                );
+                assert_eq!(
+                    Some(parse_identification(&result).unwrap().operating_system),
+                    expected
+                );
+            }
+        }
     }
 }

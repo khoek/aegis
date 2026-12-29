@@ -627,6 +627,7 @@ fn remove_local_aegis_management(
         system::SystemdUnit::new(crate::managed::APPLICATION_SOCKET_NAME).disable_now()?;
         system::SystemdUnit::new(crate::managed::MANAGEMENT_SOCKET_NAME).disable_now()?;
         system::SystemdUnit::new(AEGIS_AGENT_SERVICE_NAME).disable_now()?;
+        crate::agent::firewall::apply(&[]).context("remove Aegis mesh firewall rules")?;
         remove_local_egress_policy()?;
         for interface in managed_wireguard_interfaces_in(Path::new(WIREGUARD_DIR))? {
             system::SystemdUnit::new(format!("{WIREGUARD_UNIT_PREFIX}{interface}"))
@@ -713,7 +714,6 @@ fn remove_local_egress_policy() -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", test))]
 fn managed_wireguard_interfaces_in(directory: &Path) -> Result<Vec<String>> {
     let entries = match fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -1119,6 +1119,11 @@ fn run_enroll_with_target(
         let server_certificate = prepared.server_certificate.as_deref();
         if enrollment.ssh.is_some() && server_certificate.is_none() {
             bail!("enrollment preparation did not return the required SSH server certificate");
+        }
+        if server_certificate.is_some() {
+            ui::detail(
+                "Aegis keeps sshd's default host keys. Verify any changed host fingerprint before updating known_hosts.",
+            );
         }
         let target_agent_token = api.refresh_token().to_string();
         if let (EnrollTarget::Local(_), Some(server_certificate)) = (target, server_certificate) {
@@ -1789,11 +1794,12 @@ mod tests {
     }
 
     fn sample_owned_prepared_connect() -> (PreparedConnect, [PathBuf; 3]) {
-        let private_key = NamedTempFile::new().expect("private key temp file should create");
+        let private_key = tempfile::tempdir().unwrap();
+        std::fs::write(private_key.path().join("key"), "test").unwrap();
         let certificate = NamedTempFile::new().expect("certificate temp file should create");
         let known_hosts = NamedTempFile::new().expect("known_hosts temp file should create");
         let paths = [
-            private_key.path().to_path_buf(),
+            private_key.path().join("key"),
             certificate.path().to_path_buf(),
             known_hosts.path().to_path_buf(),
         ];
@@ -2212,7 +2218,11 @@ mod tests {
         assert!(script.contains("MTU = 1400"));
         assert!(script.contains("Endpoint = 34.123.45.67:51820"));
         assert!(script.contains("AllowedIPs = 10.75.1.1/32,fd75::1:1/128"));
-        assert!(!script.contains("fe80"));
+        let (before_firewall, rest) = script.split_once("<<'EOF_MESH_FIREWALL'").unwrap();
+        let (firewall, after_firewall) = rest.split_once("\nEOF_MESH_FIREWALL").unwrap();
+        assert!(!before_firewall.contains("fe80"));
+        assert!(firewall.contains("fe80::/10"));
+        assert!(!after_firewall.contains("fe80"));
         assert!(script.contains("ensure_overlay "));
         assert!(script.contains("sudo ip -4 address replace 10.75.0.42/32 dev lo"));
         assert!(script.contains("sudo ip -6 address replace fd75::42/128 dev lo"));
@@ -2548,14 +2558,14 @@ mod tests {
     }
 
     #[test]
-    fn install_dropin_contents_with_server_cert_includes_host_directives() {
+    fn default_host_certificate_preserves_other_sshd_host_keys() {
         let content = aegis_dto::sshd_install_dropin_contents(
             AEGIS_CLIENT_CA_PATH,
             &format!("{AEGIS_AUTHORIZED_PRINCIPALS_DIR}/%u"),
             Some("/etc/ssh/ssh_host_ed25519_key"),
             Some("/etc/ssh/ssh_host_ed25519_key-cert.pub"),
         );
-        assert!(content.contains("HostKey /etc/ssh/ssh_host_ed25519_key"));
+        assert!(!content.contains("HostKey "));
         assert!(content.contains("HostCertificate /etc/ssh/ssh_host_ed25519_key-cert.pub"));
     }
 

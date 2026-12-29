@@ -720,8 +720,8 @@ fn bootstrap_script(
         r#"set -euo pipefail
 umask 077
 sudo -n true
-source /etc/os-release
-test "$ID" = ubuntu
+{linux_family}
+[[ "$aegis_distro" = ubuntu ]] || {{ echo "Hub setup requires Ubuntu" >&2; exit 1; }}
 if ! swapon --show=NAME --noheadings | grep -q .; then
   sudo fallocate -l 4G /var/swap.aegis
   sudo chmod 600 /var/swap.aegis
@@ -737,6 +737,7 @@ trap 'rm -f -- "$invitation"' EXIT
 printf '%s' {credential} > "$invitation"
 /usr/local/bin/aegis --progress plain manage enroll --local --invitation "$invitation"
 "#,
+        linux_family = aegis_tool::client::enrollment::LINUX_FAMILY_SCRIPT,
         bootstrap = aegis_tool::client::enrollment::system_program_bootstrap_script(true),
         credential = shell_quote(&serde_json::to_string(invitation)?)
     ))

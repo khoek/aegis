@@ -149,15 +149,20 @@ impl<'a> BootstrapMeshScript<'a> {
                 )
             })
             .collect::<String>();
+        let firewall = crate::agent::firewall::Mesh::new(
+            WIREGUARD_INTERFACE,
+            self.mode
+                .is_hub()
+                .then_some(self.network.wireguard.endpoint_port),
+            self.hub_peers
+                .iter()
+                .map(|peer| (&peer.host_id, peer.public_key.as_str())),
+        );
         let loopback_setup = LoopbackInternalAddresses::new(self.local).render();
         let bird_config = bird_config_contents(mesh, self.mode, self.local)?;
         Ok(format!(
             r#"set -euo pipefail
-source /etc/os-release
-if [[ "${{ID:-}}" != "ubuntu" && "${{ID:-}}" != "arch" ]]; then
-  echo "Unsupported Linux distribution: ${{ID:-unknown}}" >&2
-  exit 1
-fi
+{linux_family}
 sudo install -d -m 755 {wireguard_dir}
 PRIVATE_KEY="$(sudo cat {private_key_path})"
 cat <<EOF_WIREGUARD | sudo tee {config_path} >/dev/null
@@ -226,7 +231,10 @@ sudo sysctl -w net.ipv4.conf.all.rp_filter=1 >/dev/null
 sudo sysctl -w net.ipv4.conf.default.rp_filter=1 >/dev/null
 sudo sysctl -w net.ipv4.conf.{interface}.rp_filter=1 >/dev/null
 {loopback_setup}sudo ip link set dev lo up
-{overlay_setup}cat <<'EOF_BIRD' | sudo tee {bird_config_path} >/dev/null
+{overlay_setup}sudo /usr/bin/python3 -I - {firewall_input} <<'EOF_MESH_FIREWALL'
+{firewall_script}
+EOF_MESH_FIREWALL
+cat <<'EOF_BIRD' | sudo tee {bird_config_path} >/dev/null
 {bird_config}
 EOF_BIRD
 sudo chmod 644 {bird_config_path}
@@ -236,6 +244,9 @@ sudo ip -6 route flush proto bird || true
 sudo systemctl restart {bird_service}
 
 "#,
+            firewall_input = sh_quote(&serde_json::to_string(&[firewall])?),
+            firewall_script = crate::agent::firewall::SCRIPT,
+            linux_family = crate::platform::LINUX_FAMILY_SCRIPT,
             apparmor_setup = apparmor::wireguard_access_install_shell(),
             bird_config = bird_config,
             bird_config_path = crate::platform::bird_config_path(self.local.platform)?,

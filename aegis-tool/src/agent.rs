@@ -6,6 +6,7 @@ use aegis_dto::protocol::{AegisNetworkMemberInternalAddresses, AegisNetworkWireG
 mod babel;
 #[cfg(all(test, target_os = "linux"))]
 mod egress_kernel_tests;
+pub(crate) mod firewall;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 mod tunnel;
@@ -555,6 +556,8 @@ struct WireGuardEndpointPeer {
 
 #[derive(Debug, Default)]
 struct DataPlaneSummary {
+    #[cfg(target_os = "linux")]
+    meshes: Vec<firewall::Mesh>,
     required_babel_routes: BTreeSet<IpAddr>,
     endpoint_peers: Vec<WireGuardEndpointPeer>,
 }
@@ -601,6 +604,8 @@ struct NetworkAgentConfig {
 
 #[derive(Default)]
 struct RuntimeState {
+    #[cfg(target_os = "linux")]
+    unreachable_overlays: BTreeSet<String>,
     boot_id: String,
     first_reconcile_unix: Option<u64>,
     last_reconcile_unix: Option<u64>,
@@ -1745,7 +1750,10 @@ fn reconcile_and_update_status_inner(
     let result = match reconcile(state) {
         Ok(summary) => {
             let babel = poll_babel_readiness(&summary.required_babel_routes);
-            let warning = summary.warning.clone();
+            let warning = summary.warning;
+            if let Some(message) = &warning {
+                eprintln!("aegis-agent reconcile warning: {message}");
+            }
             state
                 .runtime
                 .lock()
@@ -1838,6 +1846,28 @@ fn reconcile(state: &AppState) -> Result<ReconcileSummary> {
         }
         *state.endpoint_recovery_peers.lock().expect("lock") = data_plane.endpoint_peers.clone();
         data_plane
+    };
+    #[cfg(target_os = "linux")]
+    let warning = {
+        let mut warnings = warning.into_iter().collect::<Vec<_>>();
+        if let Err(error) = firewall::apply(&data_plane.meshes) {
+            warnings.push(format!("{error:#}"));
+        }
+        if !data_plane.meshes.is_empty() {
+            match firewall::unreachable(&data_plane.meshes) {
+                Ok(current) => {
+                    let mut runtime = state.runtime.lock().expect("lock");
+                    for name in current.intersection(&runtime.unreachable_overlays) {
+                        warnings.push(format!(
+                            "Babel metric 65535 on {name} persists despite recent WireGuard handshakes. Check host firewalls at both ends for VXLAN UDP/4789 and Babel UDP/6696"
+                        ));
+                    }
+                    runtime.unreachable_overlays = current;
+                }
+                Err(error) => eprintln!("aegis-agent could not check Babel neighbors: {error:#}"),
+            }
+        }
+        warnings_to_option(warnings)
     };
     publish_direct_gateway_ready(state, &direct_gateway)?;
     if state
@@ -1981,6 +2011,8 @@ fn reconcile_data_plane(state: &AppState, inventory: &CachedInventory) -> Result
             .config
             .agent_network_config(&cached_network.config, local);
         let network_summary = reconcile_network(state, &network, &config, &cached_network)?;
+        #[cfg(target_os = "linux")]
+        summary.meshes.extend(network_summary.meshes);
         summary
             .required_babel_routes
             .extend(network_summary.required_babel_routes);
@@ -2096,6 +2128,18 @@ fn reconcile_network(
             &babel_overlay_changes,
         )?;
         Ok(DataPlaneSummary {
+            meshes: vec![firewall::Mesh::new(
+                &config.wireguard.interface,
+                config
+                    .mode
+                    .is_hub()
+                    .then_some(inventory.config.wireguard.endpoint_port),
+                peers.iter().filter_map(|peer| {
+                    peer.wireguard
+                        .as_ref()
+                        .map(|wg| (&peer.host_id, wg.public_key.as_str()))
+                }),
+            )],
             required_babel_routes,
             endpoint_peers,
         })

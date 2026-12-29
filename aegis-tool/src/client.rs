@@ -19,4 +19,5 @@ pub mod enrollment {
         local_machine_ready,
     };
     pub use crate::invitation::{issue, path, read, reserve};
+    pub use crate::platform::LINUX_FAMILY_SCRIPT;
 }

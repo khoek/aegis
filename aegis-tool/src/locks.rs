@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use aegis_dto::HostId;
 use anyhow::{Context, Result};
-use capulus::paths::home_dir;
 use capulus::store::ensure_directory;
 use capulus::{InvocationLock, acquire_in_with_ui, acquire_named_in_with_ui};
 use sha2::{Digest, Sha256};
@@ -78,7 +77,7 @@ fn preserve_home_owner(root: &Path, path: &Path) -> Result<()> {
     if unsafe { libc::geteuid() } != 0 {
         return Ok(());
     }
-    let home = home_dir()?;
+    let home = crate::config::user_home()?;
     let home_metadata = std::fs::metadata(&home)
         .with_context(|| format!("failed to inspect {}", home.display()))?;
     let owner = (home_metadata.uid(), home_metadata.gid());

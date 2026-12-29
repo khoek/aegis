@@ -1,12 +1,5 @@
 set -euo pipefail
-aegis_bootstrap_version="$(
-  curl --fail --silent --show-error --location --connect-timeout 15 --max-time 60 \
-    --max-filesize 8388608 https://index.crates.io/ae/gi/aegis-tool |
-    sed -nE 's/.*"vers":"([0-9]+\.[0-9]+\.[0-9]+)".*"yanked":false.*/\1/p' |
-    tail -n 1
-)"
-[[ "$aegis_bootstrap_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-export aegis_bootstrap_version
+fail() { echo "$*" >&2; exit 1; }
 case "$(uname -s)" in
   Linux)
     system_directory=/usr/local/bin
@@ -46,6 +39,39 @@ case "$(uname -s)" in
     ;;
   *) echo 'Unsupported operating system' >&2; exit 1 ;;
 esac
+check_system_directories() {
+  local directory="$system_directory" failed=0 owner mode
+  while :; do
+    if [ -L "$directory" ] || { [ -e "$directory" ] && [ ! -d "$directory" ]; }; then
+      echo "$directory must be a real directory, not a symlink or file" >&2
+      failed=1
+    elif [ -d "$directory" ]; then
+      owner="$(file_owner "$directory")"
+      mode="$(file_mode "$directory")"
+      if [[ "$owner" != 0:* || ( "$directory" = "$system_directory" && "$owner" != 0:0 ) ]]; then
+        echo "$directory must be owned by root (root:$root_group for $system_directory), found $owner" >&2
+        failed=1
+      fi
+      if (( (8#$mode & 0022) != 0 )); then
+        echo "$directory must not be writable by group or others, found mode $mode" >&2
+        failed=1
+      fi
+    fi
+    [ "$directory" != / ] || break
+    directory="${directory%/*}"
+    directory="${directory:-/}"
+  done
+  return "$failed"
+}
+check_system_directories
+aegis_bootstrap_version="$(
+  curl --fail --silent --show-error --location --connect-timeout 15 --max-time 60 \
+    --max-filesize 8388608 https://index.crates.io/ae/gi/aegis-tool |
+    sed -nE 's/.*"vers":"([0-9]+\.[0-9]+\.[0-9]+)".*"yanked":false.*/\1/p' |
+    tail -n 1
+)"
+[[ "$aegis_bootstrap_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Could not resolve the latest aegis-tool release"
+export aegis_bootstrap_version
 system_aegis="$system_directory/aegis"
 if [ -f "$system_aegis" ] && [ ! -L "$system_aegis" ] && [ -x "$system_aegis" ] && \
    [ "$(file_owner "$system_aegis")" = '0:0' ] && [ "$(file_mode "$system_aegis")" = 755 ] && \
@@ -61,9 +87,8 @@ umask 077
 if [ ! -e "$system_directory" ]; then
   install -d -o root -g "$root_group" -m 755 "$system_directory"
 fi
-test -d "$system_directory" && test ! -L "$system_directory"
-test "$(file_owner "$system_directory")" = '0:0'
-test "$((0$(file_mode "$system_directory") & 0022))" -eq 0
+[ -d "$system_directory" ] || fail "Failed to create $system_directory"
+check_system_directories
 bootstrap="$(mktemp -d /var/tmp/aegis-system-bootstrap.XXXXXX)"
 system_stage="$(mktemp "$system_directory/.aegis-bootstrap.XXXXXX")"
 trap 'rm -rf -- "$bootstrap"; rm -f -- "$system_stage"' EXIT
@@ -80,14 +105,16 @@ curl --fail --silent --show-error --location --connect-timeout 15 --max-time 180
 curl --fail --silent --show-error --location --connect-timeout 15 --max-time 60 \
   "$rustup_url.sha256" -o "$bootstrap/rustup-init.sha256"
 expected="$(awk 'NR == 1 {print $1}' "$bootstrap/rustup-init.sha256")"
-[[ "$expected" =~ ^[[:xdigit:]]{64}$ ]]
-test "$(digest "$bootstrap/rustup-init")" = "$expected"
+[[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || fail "Malformed Rustup SHA-256 checksum"
+test "$(digest "$bootstrap/rustup-init")" = "$expected" || fail "Rustup checksum mismatch"
 chmod 700 "$bootstrap/rustup-init"
 deadline 900 "$bootstrap/rustup-init" -y --profile minimal --no-modify-path --default-toolchain stable
 deadline 2700 "$CARGO_HOME/bin/cargo" install --locked --force --root "$install_root" \
   --registry crates-io aegis-tool --bin aegis
-test "$(deadline 10 "$install_root/bin/aegis" --version | awk '{print $NF}')" = "$aegis_bootstrap_version"
+test "$(deadline 10 "$install_root/bin/aegis" --version | awk '{print $NF}')" = "$aegis_bootstrap_version" ||
+  fail "Aegis binary version does not match $aegis_bootstrap_version"
 install -o root -g "$root_group" -m 0755 "$install_root/bin/aegis" "$system_stage"
-test "$(deadline 10 "$system_stage" --version | awk '{print $NF}')" = "$aegis_bootstrap_version"
+test "$(deadline 10 "$system_stage" --version | awk '{print $NF}')" = "$aegis_bootstrap_version" ||
+  fail "Aegis binary version does not match $aegis_bootstrap_version"
 mv -f -- "$system_stage" "$system_aegis"
 deadline 30 sync

@@ -232,11 +232,73 @@ fn current_status() -> Result<Status> {
 
     let current = fs::read_to_string(AEGIS_LOCKDOWN_DROPIN)
         .with_context(|| format!("failed to read {AEGIS_LOCKDOWN_DROPIN}"))?;
+    if !system::LocalRoot::is_running() {
+        let interfaces = super::managed_wireguard_interfaces_in(Path::new(
+            aegis_dto::layout::WIREGUARD_DIRECTORY,
+        ))?;
+        let output = crate::command::require_success(
+            "inspect live lockdown addresses",
+            std::process::Command::new("ip").args(["-o", "address", "show"]),
+        )?;
+        return live_status(&current, &output.stdout, &interfaces);
+    }
     let (wireguard_ipv4, wireguard_ipv6) = wireguard::interface_addresses()?;
     if current == dropin_contents(&local_allowed_addresses()?) {
         Ok(Status::EnabledManaged {
             wireguard_ipv4,
             wireguard_ipv6,
+        })
+    } else {
+        Ok(Status::EnabledCustom)
+    }
+}
+
+fn live_status(current: &str, output: &str, interfaces: &[String]) -> Result<Status> {
+    let mut addresses = BTreeSet::new();
+    let mut ipv4 = None;
+    let mut ipv6 = None;
+    for line in output.lines() {
+        let mut fields = line.split_ascii_whitespace();
+        let Some(device) = fields.nth(1) else {
+            continue;
+        };
+        let device = device.split('@').next().unwrap_or_default();
+        if device != "lo"
+            && device != super::WIREGUARD_INTERFACE
+            && !interfaces.iter().any(|name| name == device)
+        {
+            continue;
+        }
+        if !matches!(fields.next(), Some("inet" | "inet6"))
+            || line.split_ascii_whitespace().any(|field| field == "link")
+        {
+            continue;
+        }
+        let address = fields
+            .next()
+            .context("missing local address")?
+            .split('/')
+            .next()
+            .unwrap()
+            .parse::<std::net::IpAddr>()
+            .context("invalid live lockdown address")?;
+        if device == super::WIREGUARD_INTERFACE {
+            if address.is_ipv4() {
+                ipv4 = Some(address.to_string());
+            } else {
+                ipv6 = Some(address.to_string());
+            }
+        }
+        if !matches!(address.to_string().as_str(), "127.0.0.1" | "::1") {
+            addresses.insert(address.to_string());
+        }
+    }
+    if let Some(wireguard_ipv4) = ipv4
+        && current == dropin_contents(&addresses.into_iter().collect::<Vec<_>>())
+    {
+        Ok(Status::EnabledManaged {
+            wireguard_ipv4,
+            wireguard_ipv6: ipv6,
         })
     } else {
         Ok(Status::EnabledCustom)
@@ -433,6 +495,39 @@ fn local_allowed_addresses() -> Result<Vec<String>> {
 mod tests {
     use super::*;
     use std::{os::unix::fs::PermissionsExt, process::Command};
+
+    #[test]
+    fn unprivileged_status_matches_live_managed_addresses_and_detects_drift() {
+        let ip = "1: lo inet 127.0.0.1/8 scope host lo
+1: lo inet 10.0.0.3/32 scope global lo
+2: eth0 inet 192.0.2.3/24 scope global eth0
+3: wg-aegis inet 10.0.1.3/32 scope global wg-aegis
+3: wg-aegis inet6 fe80::1/64 scope link
+3: wg-aegis inet6 fd00::3/128 scope global
+4: wg-other inet 10.0.2.3/32 scope global wg-other";
+        let interfaces = ["wg-other".to_owned()];
+        let dropin = dropin_contents(&[
+            "10.0.0.3".into(),
+            "10.0.1.3".into(),
+            "10.0.2.3".into(),
+            "fd00::3".into(),
+        ]);
+        assert_eq!(
+            live_status(&dropin, ip, &interfaces).unwrap(),
+            Status::EnabledManaged {
+                wireguard_ipv4: "10.0.1.3".into(),
+                wireguard_ipv6: Some("fd00::3".into())
+            }
+        );
+        assert_eq!(
+            live_status("changed", ip, &interfaces).unwrap(),
+            Status::EnabledCustom
+        );
+        assert_eq!(
+            live_status(&dropin, "", &interfaces).unwrap(),
+            Status::EnabledCustom
+        );
+    }
 
     #[test]
     #[cfg(target_os = "linux")]

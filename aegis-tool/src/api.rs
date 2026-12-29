@@ -1200,11 +1200,12 @@ impl AuthenticatedApiClient {
             installed_agent_api_base.as_deref(),
         )?)?
         .base_url();
-        let mut auth_state = load_user_auth_state()?.ok_or_else(|| {
-            anyhow!(
-                "aegis user auth is missing; run `aegis manage login` with an authorized user principal"
-            )
-        })?;
+        let Some(mut auth_state) = load_user_auth_state()? else {
+            anyhow::bail!(
+                "aegis user auth is missing at {}; run `aegis manage login` with an authorized user principal",
+                crate::config::user_auth_state_path()?.display()
+            );
+        };
         validate_auth_endpoint(&api_base, &auth_state)?;
         let now = now_unix();
         if auth_state.access_needs_refresh(now, ACCESS_TOKEN_REFRESH_SKEW_SECONDS) {
