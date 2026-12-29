@@ -213,6 +213,35 @@ pub(crate) struct AgentStatusResponse {
     pub(crate) tunnel: AgentTunnelStatus,
 }
 
+impl AgentStatusResponse {
+    pub(crate) fn require_ready(&self) -> Result<()> {
+        if self.ready {
+            return Ok(());
+        }
+        if let Some(error) = &self.last_reconcile_error {
+            bail!("aegis-agent reconciliation failed: {error}");
+        }
+        ensure!(
+            self.reconciled_since_boot,
+            "aegis-agent has not finished its first reconciliation"
+        );
+        if !self.babel.ready {
+            let reason = self
+                .babel
+                .last_error
+                .as_deref()
+                .unwrap_or("waiting for stable routes");
+            bail!(
+                "aegis-agent Babel is not ready: {reason} ({} learned routes, {}/{} stable polls)",
+                self.babel.learned_route_count,
+                self.babel.stable_polls,
+                BABEL_ROUTE_READY_STABLE_POLLS,
+            );
+        }
+        bail!("aegis-agent reported not ready without a reconciliation or Babel error")
+    }
+}
+
 #[derive(Clone, Debug)]
 struct AgentPeerCredentials {
     uid: Option<u32>,
@@ -1750,6 +1779,9 @@ fn reconcile_and_update_status_inner(
     let result = match reconcile(state) {
         Ok(summary) => {
             let babel = poll_babel_readiness(&summary.required_babel_routes);
+            if let Some(error) = &babel.last_error {
+                eprintln!("aegis-agent Babel readiness check failed: {error}");
+            }
             let warning = summary.warning;
             if let Some(message) = &warning {
                 eprintln!("aegis-agent reconcile warning: {message}");
@@ -8590,6 +8622,30 @@ AllowedIPs = 10.75.1.1/32
     }
 
     #[test]
+    fn readiness_reports_first_sync_and_prioritizes_reconcile_failures() {
+        let mut runtime = RuntimeState::default();
+        assert!(
+            runtime
+                .status()
+                .require_ready()
+                .unwrap_err()
+                .to_string()
+                .contains("first reconciliation")
+        );
+        runtime.record_reconcile_error("native worker could not start".into());
+        assert_eq!(
+            runtime.status().require_ready().unwrap_err().to_string(),
+            "aegis-agent reconciliation failed: native worker could not start"
+        );
+        runtime.first_reconcile_unix = Some(123);
+        runtime.babel.last_error = Some("stale route error".into());
+        assert_eq!(
+            runtime.status().require_ready().unwrap_err().to_string(),
+            "aegis-agent reconciliation failed: native worker could not start"
+        );
+    }
+
+    #[test]
     fn runtime_status_revokes_and_reestablishes_live_babel_readiness() {
         let required = BTreeSet::from([
             "10.75.0.9".parse::<IpAddr>().expect("IPv4"),
@@ -8616,6 +8672,11 @@ AllowedIPs = 10.75.1.1/32
         });
         assert!(!runtime.status().ready);
         assert_eq!(0, runtime.status().babel.stable_polls);
+        let reason = runtime.status().require_ready().unwrap_err().to_string();
+        assert!(
+            reason.contains("Babel is missing required backbone routes: fd75::9"),
+            "{reason}"
+        );
 
         let recovered = BabelRouteSnapshot {
             routes: required,
@@ -8626,8 +8687,12 @@ AllowedIPs = 10.75.1.1/32
             ..BabelRouteSnapshot::default()
         });
         assert!(!runtime.status().ready);
+        let reason = runtime.status().require_ready().unwrap_err().to_string();
+        assert!(reason.contains("waiting for stable routes"), "{reason}");
+        assert!(reason.contains("1/2 stable polls"), "{reason}");
         runtime.record_babel_observation(recovered);
         assert!(runtime.status().ready);
+        runtime.status().require_ready().unwrap();
     }
 
     #[test]

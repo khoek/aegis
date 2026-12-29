@@ -119,7 +119,9 @@ impl<'a> MeshReadinessWait<'a> {
                     task.abandon("Continuing before local mesh routing reported ready");
                 }
                 if let Some(status) = last_status {
-                    warn_about_unready_mesh(&status);
+                    if let Err(error) = status.require_ready() {
+                        ui::warn(&error.to_string());
+                    }
                 } else if let Some(error) = last_error {
                     ui::warn(&format!(
                         "local aegis-agent did not report mesh readiness before timeout: {error}"
@@ -441,19 +443,6 @@ fn load_shared_host_cache_for_network(network: &str) -> Result<Vec<CachedHost>> 
     load_cached_network(Path::new(SHARED_CACHE_PATH), network)?
         .map(|network| network.hosts)
         .with_context(|| format!("unknown aegis network `{network}`"))
-}
-
-fn warn_about_unready_mesh(status: &AgentStatusResponse) {
-    if let Some(error) = status
-        .babel
-        .last_error
-        .as_deref()
-        .or(status.last_reconcile_error.as_deref())
-    {
-        ui::warn(&format!("local mesh routing is not fully ready: {error}"));
-    } else {
-        ui::warn("local mesh routing did not report ready before timeout");
-    }
 }
 
 fn local_url(path: &str) -> String {

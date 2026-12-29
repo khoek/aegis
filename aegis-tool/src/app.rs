@@ -120,9 +120,7 @@ pub(crate) fn application_agent_info(product: &ManagedProduct) -> Result<AgentIn
     let client = local_agent::http_client(Duration::from_secs(3))?;
     let status = local_agent::status(&client)?
         .ok_or_else(|| anyhow!("aegis-agent does not expose readiness status"))?;
-    if !status.ready {
-        bail!("aegis-agent has not completed a healthy reconciliation");
-    }
+    status.require_ready()?;
     Ok(AgentInfo {
         product: product.name().to_string(),
         package: product.package().to_string(),
