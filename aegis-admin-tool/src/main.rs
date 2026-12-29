@@ -394,7 +394,10 @@ mod runtime_tests {
     #[test]
     fn firestore_tls_can_build_with_both_dependency_crypto_providers_enabled() {
         super::initialize_tls().unwrap();
-        let _ = rustls::ClientConfig::builder()
+        let provider = rustls::crypto::CryptoProvider::get_default().unwrap();
+        let _ = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(rustls::RootCertStore::empty())
             .with_no_client_auth();
     }
