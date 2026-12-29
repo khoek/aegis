@@ -119,6 +119,7 @@ impl<'a> RedeployCommand<'a> {
     }
 
     pub(super) fn run(&self) -> Result<i32> {
+        let platform = crate::platform::detect()?;
         let schedule = ui::task(TaskOptions {
             label: "Preparing Aegis release from crates.io".to_string(),
             deadline: Some(Duration::from_secs(60 * 60)),
@@ -153,10 +154,10 @@ impl<'a> RedeployCommand<'a> {
                 return Err(error);
             }
         }
-        schedule.set_phase("asking the local agent to start the systemd job");
+        schedule.set_phase("asking the local agent to start the managed redeploy job");
         let response = local_agent::schedule_redeploy(&target_version.to_string())?;
         let target_version_text = target_version.to_string();
-        let job = RedeployJob::new(response.unit.clone(), response.job.clone())?;
+        let job = RedeployJob::new(platform, response.unit.clone(), response.job.clone())?;
         let schedule_message = if response.started {
             format!(
                 "Scheduled aegis redeploy via transient Capulus unit {} (target version {}).",
@@ -363,7 +364,7 @@ fn wait_for_local_redeploy(job: &RedeployJob, target_version: &str) -> Result<()
         }
         if Instant::now() >= deadline {
             task.abandon(format!(
-                "Timed out; systemd unit {} may still be running",
+                "Timed out; managed redeploy job {} may still be running",
                 job.unit()
             ));
             bail!(
@@ -373,12 +374,12 @@ fn wait_for_local_redeploy(job: &RedeployJob, target_version: &str) -> Result<()
         }
         if let Err(error) = ui::sleep(LOCAL_REDEPLOY_PROBE_INTERVAL) {
             task.abandon(format!(
-                "Wait interrupted; systemd unit {} continues independently",
+                "Wait interrupted; managed redeploy job {} continues independently",
                 job.unit()
             ));
             return Err(error).with_context(|| {
                 format!(
-                    "redeploy wait interrupted; systemd unit {} continues independently",
+                    "redeploy wait interrupted; managed redeploy job {} continues independently",
                     job.unit()
                 )
             });
