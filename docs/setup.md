@@ -91,6 +91,20 @@ receipt, enrollment invitation, and keys so setup resumes the reserved host.
 Existing agents upgrade through `aegis advanced redeploy` or
 `aegis advanced fleet redeploy`.
 
+## Rejected agent credentials
+
+If the host agent reports `401 Unauthorized: invalid_grant`, its saved refresh
+credential was rejected. Cached routes can still carry SSH while the agent
+cannot sync or publish health. A namespace administrator signed in on the
+affected host can issue and install a new agent credential with
+`aegis manage agent-token rotate`. Run it as the logged-in user. It checks the
+local host identity and asks the running agent to save the replacement and
+reconcile. Never paste a token into a support report.
+
+Resolve any reported persistence or reconciliation errors before restarting or
+redeploying. For a Mac still using the old managed worker, see the
+[recovery instructions](platforms.md#recovering-an-installed-macos-worker).
+
 ## Accounts and credentials
 
 `aegis-admin authorize` grants access and signs in the local GCP operator. Use

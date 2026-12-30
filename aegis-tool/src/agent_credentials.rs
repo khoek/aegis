@@ -1,7 +1,7 @@
 use aegis_dto::protocol::{AegisHostMessage, AegisHostMessageLevel};
 use anyhow::{Result, bail};
 
-use crate::api::AgentAccessState;
+use crate::api::{AgentAccessState, ApiClientError};
 
 /// All accesses, exchanges and persistence attempts are serialized by the agent.
 pub(crate) struct AgentCredentials {
@@ -73,7 +73,19 @@ impl AgentCredentials {
         if let Some(alert) = self.alert() {
             bail!("{}", alert.value);
         }
-        let access = exchange(&self.refresh_token)?;
+        let access = exchange(&self.refresh_token).map_err(|error| {
+            if let Some(ApiClientError::Status { status, message }) = error.downcast_ref()
+                && *status == reqwest::StatusCode::UNAUTHORIZED
+                && message == "invalid_grant"
+            {
+                error.context(
+                    "agent refresh credential rejected. As a namespace administrator, run \
+                     `aegis manage agent-token rotate` on this host before redeploying",
+                )
+            } else {
+                error
+            }
+        })?;
         self.accept(access, persist);
         Ok(self
             .access
@@ -97,6 +109,52 @@ mod tests {
             access_token: "access".into(),
             access_expires_at_unix: 300,
         }
+    }
+
+    #[test]
+    fn rejection_has_repair_guidance_and_replacement_restores_access() {
+        use reqwest::StatusCode;
+        let mut credentials = AgentCredentials::new("secret-to-replace".into());
+        for (status, message, advise_rotation) in [
+            (StatusCode::UNAUTHORIZED, "invalid_grant", true),
+            (StatusCode::UNAUTHORIZED, "invalid_client", false),
+            (StatusCode::SERVICE_UNAVAILABLE, "invalid_grant", false),
+        ] {
+            let error = credentials
+                .access_token(
+                    0,
+                    false,
+                    |_| {
+                        Err(ApiClientError::Status {
+                            status,
+                            message: message.into(),
+                        }
+                        .into())
+                    },
+                    |_| panic!("a failed exchange cannot replace the stored token"),
+                )
+                .unwrap_err();
+            let detail = format!("{error:#}");
+            assert_eq!(
+                detail.contains("aegis manage agent-token rotate"),
+                advise_rotation
+            );
+            assert!(detail.contains(message));
+            assert!(!detail.contains("secret-to-replace"));
+            assert!(error.downcast_ref::<ApiClientError>().is_some());
+        }
+        let mut saved = String::new();
+        credentials.accept(access("replacement"), |token| {
+            saved = token.to_owned();
+            Ok(())
+        });
+        assert_eq!(saved, "replacement");
+        assert_eq!(
+            credentials
+                .access_token(0, false, |_| panic!("use the restored session"), |_| Ok(()))
+                .unwrap(),
+            "access"
+        );
     }
 
     #[test]
